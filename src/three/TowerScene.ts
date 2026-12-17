@@ -2,21 +2,17 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { CartoonAvatar, AvatarCustomization } from './CartoonAvatar';
 import { CompetitorBot } from '../types/game';
+import {
+  createMagmaTextures,
+  createStoneBlockTextures,
+  createVolcanicCliffTextures
+} from './proceduralMaterials';
 
 export interface TowerSceneConfig {
   container: HTMLDivElement;
   avatarCustomization: AvatarCustomization;
   onLavaProximityChange?: (proximity: number) => void;
 }
-
-const CARTOON_PALETTE = [
-  0xff595e, // Coral Red
-  0xff924c, // Sunny Orange
-  0xffca3a, // Golden Yellow
-  0x8ac926, // Fresh Lime
-  0x1982c4, // Sky Blue
-  0x6a4c93  // Grape Violet
-];
 
 export class TowerScene {
   private container: HTMLDivElement;
@@ -28,6 +24,7 @@ export class TowerScene {
   public isSoftwareGl: boolean = false;
   private animFrameId: number = 0;
   private lastTime: number = 0;
+  private elapsedTime: number = 0;
 
   // Main Entities
   public playerAvatar: CartoonAvatar;
@@ -39,13 +36,21 @@ export class TowerScene {
   public playerTowerGroup: THREE.Group;
   private playerBlocks: THREE.Group[] = [];
 
-  // Lava & Arena
+  // Environment, Sky & Lava
+  private skyDome: THREE.Mesh;
   private lavaPlane: THREE.Mesh;
+  private lavaBasePositions: Float32Array;
+  private magmaColorMap: THREE.Texture;
+  private magmaEmissiveMap: THREE.Texture;
   private lavaGlowLight: THREE.PointLight;
   private keyLight: THREE.DirectionalLight;
   private emberParticles: THREE.InstancedMesh;
-  private emberCount: number = 60;
-  private emberData: { pos: THREE.Vector3; speed: number; rotSpeed: number }[] = [];
+  private emberCount: number = 72;
+  private emberData: { pos: THREE.Vector3; speed: number; rotSpeed: number; swayPhase: number }[] = [];
+
+  // Pre-allocated simulation scratch objects (zero GC per frame)
+  private readonly emberDummy = new THREE.Object3D();
+  private readonly desiredCamPos = new THREE.Vector3();
 
   // Lava physics
   public lavaHeight: number = -4;
@@ -53,7 +58,7 @@ export class TowerScene {
 
   // Camera tracking & shake
   private cameraTarget = new THREE.Vector3(0, 4, 0);
-  private cameraOffset = new THREE.Vector3(0, 6, 14);
+  private cameraOffset = new THREE.Vector3(0, 6.2, 14.2);
   private trauma: number = 0;
   public isTitleScreen: boolean = true;
   private titleOrbitAngle: number = 0;
@@ -61,20 +66,29 @@ export class TowerScene {
   // Audio callback
   private onLavaProximityChange?: (proximity: number) => void;
 
-  // Shared Geometries & Materials (reusable, zero GC)
+  // Shared Geometries, Materials & Procedural Textures for clean disposal
+  private disposableTextures: THREE.Texture[] = [];
+  private disposableGeometries: THREE.BufferGeometry[] = [];
+  private disposableMaterials: THREE.Material[] = [];
+
   private blockBodyGeo: THREE.BoxGeometry;
-  private blockRimGeo: THREE.BoxGeometry;
-  private cornerPillarGeo: THREE.CylinderGeometry;
+  private blockDeckGeo: THREE.BoxGeometry;
+  private blockEdgeTrimGeo: THREE.BoxGeometry;
+  private cornerGirderGeo: THREE.BoxGeometry;
+  private bracketGeo: THREE.BoxGeometry;
+
   private playerBlockMats: THREE.MeshStandardMaterial[];
-  private rimMat: THREE.MeshStandardMaterial;
-  private goldRimMat: THREE.MeshStandardMaterial;
   private botBlockMat: THREE.MeshStandardMaterial;
+  private deckSlabMat: THREE.MeshStandardMaterial;
+  private structuralSteelMat: THREE.MeshStandardMaterial;
+  private milestoneBrassMat: THREE.MeshStandardMaterial;
+  private milestoneBeaconMat: THREE.MeshStandardMaterial;
 
   constructor(config: TowerSceneConfig) {
     this.container = config.container;
     this.onLavaProximityChange = config.onLavaProximityChange;
 
-    // 1. Detect software WebGL
+    // 1. Detect software WebGL (only affects rendering cost flags, never geometry/layout)
     this.isSoftwareGl = (() => {
       const gl = document.createElement('canvas').getContext('webgl2');
       if (!gl) return true;
@@ -92,7 +106,7 @@ export class TowerScene {
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.15;
+    this.renderer.toneMappingExposure = 1.12;
     this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -102,30 +116,37 @@ export class TowerScene {
     this.renderer.setSize(width, height);
     this.container.appendChild(this.renderer.domElement);
 
-    // 3. Scene & Camera
-    this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x1a1330); // Stylized twilight violet sky
-    this.scene.fog = new THREE.FogExp2(0x1a1330, 0.011);
+    const maxAniso = this.isSoftwareGl
+      ? 1
+      : Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
 
-    this.camera = new THREE.PerspectiveCamera(58, width / height, 0.1, 400);
+    // 3. Scene, Atmospheric Fog & Volcanic Twilight Sky Dome
+    this.scene = new THREE.Scene();
+    this.scene.background = new THREE.Color(0x0b0e16);
+    this.scene.fog = new THREE.FogExp2(0x161218, 0.0072);
+
+    this.camera = new THREE.PerspectiveCamera(56, width / height, 0.1, 450);
     this.camera.position.set(0, 10, 24);
 
-    // 4. RoomEnvironment for Studio PBR Reflections
+    this.skyDome = this.createVolcanicSkyDome();
+    this.scene.add(this.skyDome);
+
+    // 4. RoomEnvironment for crisp stone & brushed steel PBR reflections
     this.pmrem = new THREE.PMREMGenerator(this.renderer);
     this.scene.environment = this.pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
 
-    // 5. Lighting
-    const hemiLight = new THREE.HemisphereLight(0x93c5fd, 0x451a03, 0.85);
+    // 5. Three-point & Magma Upward Lighting
+    const hemiLight = new THREE.HemisphereLight(0x9ab4d4, 0x451a0a, 0.92);
     this.scene.add(hemiLight);
 
-    this.keyLight = new THREE.DirectionalLight(0xfff1d6, 1.35);
-    this.keyLight.position.set(15, 30, 20);
+    this.keyLight = new THREE.DirectionalLight(0xffe8c8, 1.55);
+    this.keyLight.position.set(16, 32, 22);
     this.keyLight.castShadow = !this.isSoftwareGl;
     this.keyLight.shadow.mapSize.width = 1024;
     this.keyLight.shadow.mapSize.height = 1024;
     this.keyLight.shadow.camera.near = 0.5;
     this.keyLight.shadow.camera.far = 120;
-    const d = 25;
+    const d = 26;
     this.keyLight.shadow.camera.left = -d;
     this.keyLight.shadow.camera.right = d;
     this.keyLight.shadow.camera.top = d;
@@ -133,65 +154,137 @@ export class TowerScene {
     this.keyLight.shadow.bias = -0.0005;
     this.scene.add(this.keyLight);
 
-    // Molten lava upward glow light
-    this.lavaGlowLight = new THREE.PointLight(0xff5511, 2.8, 45, 1.2);
+    const rimLight = new THREE.DirectionalLight(0x6d93c4, 0.62);
+    rimLight.position.set(-18, 22, -16);
+    this.scene.add(rimLight);
+
+    // Molten lava upward bounce light
+    this.lavaGlowLight = new THREE.PointLight(0xff5916, 3.6, 56, 1.15);
     this.lavaGlowLight.position.set(0, 0, 0);
     this.scene.add(this.lavaGlowLight);
 
-    // 6. Pre-allocate Shared Stylized Cartoon Tower Block Geometries & Materials
-    this.blockBodyGeo = new THREE.BoxGeometry(4.1, 1.54, 4.1);
-    this.blockRimGeo = new THREE.BoxGeometry(4.42, 0.28, 4.42);
-    this.cornerPillarGeo = new THREE.CylinderGeometry(0.24, 0.24, 1.54, 10);
-
-    this.playerBlockMats = CARTOON_PALETTE.map(
-      (hex) =>
-        new THREE.MeshStandardMaterial({
-          color: hex,
-          roughness: 0.45,
-          metalness: 0.05
-        })
+    // 6. Pre-allocate Architectural Stone & Steel Tower Geometries and PBR Materials
+    this.blockBodyGeo = new THREE.BoxGeometry(4.12, 1.52, 4.12);
+    this.blockDeckGeo = new THREE.BoxGeometry(4.48, 0.28, 4.48);
+    this.blockEdgeTrimGeo = new THREE.BoxGeometry(4.58, 0.085, 4.58);
+    this.cornerGirderGeo = new THREE.BoxGeometry(0.24, 1.52, 0.24);
+    this.bracketGeo = new THREE.BoxGeometry(0.36, 0.22, 0.36);
+    this.disposableGeometries.push(
+      this.blockBodyGeo,
+      this.blockDeckGeo,
+      this.blockEdgeTrimGeo,
+      this.cornerGirderGeo,
+      this.bracketGeo
     );
 
-    this.rimMat = new THREE.MeshStandardMaterial({
-      color: 0xfef3c7, // Warm cream cartoon stone lip
-      roughness: 0.55,
-      metalness: 0.04
+    const stoneShades: [string, string][] = [
+      ['#454b56', '#76808f'], // Alpine Slate Ashlar
+      ['#554d46', '#8a7e72'], // Weathered Granite
+      ['#393e47', '#666e7b'], // Dark Ironstone
+      ['#4e4742', '#7f7265']  // Basalt Sandstone
+    ];
+
+    this.playerBlockMats = stoneShades.map(([base, vein]) => {
+      const { map, bumpMap } = createStoneBlockTextures(base, vein, maxAniso);
+      this.disposableTextures.push(map, bumpMap);
+      const mat = new THREE.MeshStandardMaterial({
+        map,
+        bumpMap,
+        bumpScale: 0.08,
+        roughness: 0.86,
+        metalness: 0.05
+      });
+      this.disposableMaterials.push(mat);
+      return mat;
     });
 
-    this.goldRimMat = new THREE.MeshStandardMaterial({
-      color: 0xfbbf24, // Milestone golden lip every 10m!
-      roughness: 0.3,
-      metalness: 0.45
-    });
-
+    const botStone = createStoneBlockTextures('#2b2f38', '#4d5565', maxAniso);
+    this.disposableTextures.push(botStone.map, botStone.bumpMap);
     this.botBlockMat = new THREE.MeshStandardMaterial({
-      color: 0x3b82f6,
-      roughness: 0.5,
-      metalness: 0.05
+      map: botStone.map,
+      bumpMap: botStone.bumpMap,
+      bumpScale: 0.07,
+      roughness: 0.88,
+      metalness: 0.06
     });
 
-    // 7. Player Cartoon Avatar
+    this.deckSlabMat = new THREE.MeshStandardMaterial({
+      color: 0x626770,
+      roughness: 0.65,
+      metalness: 0.22
+    });
+
+    this.structuralSteelMat = new THREE.MeshStandardMaterial({
+      color: 0x262b33,
+      roughness: 0.36,
+      metalness: 0.78
+    });
+
+    this.milestoneBrassMat = new THREE.MeshStandardMaterial({
+      color: 0xc98a2e,
+      roughness: 0.24,
+      metalness: 0.86
+    });
+
+    this.milestoneBeaconMat = new THREE.MeshStandardMaterial({
+      color: 0xffb347,
+      emissive: new THREE.Color(0xff7b1c),
+      emissiveIntensity: 1.2,
+      roughness: 0.3,
+      metalness: 0.2
+    });
+
+    this.disposableMaterials.push(
+      this.botBlockMat,
+      this.deckSlabMat,
+      this.structuralSteelMat,
+      this.milestoneBrassMat,
+      this.milestoneBeaconMat
+    );
+
+    // 7. Detailed Realistic Mountaineer Avatar
     this.playerAvatar = new CartoonAvatar(config.avatarCustomization);
     this.playerAvatar.setPosition(0, 1.8, 0);
     this.scene.add(this.playerAvatar.group);
 
-    // 8. Player Tower Group & Initial Base
+    // 8. Player Tower Group & Base Tier
     this.playerTowerGroup = new THREE.Group();
     this.playerTowerGroup.position.set(0, 0, 0);
     this.scene.add(this.playerTowerGroup);
-
-    // Add base foundation tier
     this.addPlayerBlock(0);
 
-    // 9. Molten Lava Lake
-    this.lavaPlane = this.createLavaPlane();
+    // 9. Cracked-Crust Molten Magma Caldera Floor
+    const magma = createMagmaTextures(maxAniso);
+    this.magmaColorMap = magma.map;
+    this.magmaEmissiveMap = magma.emissiveMap;
+    this.disposableTextures.push(this.magmaColorMap, this.magmaEmissiveMap);
+
+    const lavaGeo = new THREE.PlaneGeometry(220, 220, 36, 36);
+    lavaGeo.rotateX(-Math.PI / 2);
+    this.lavaBasePositions = new Float32Array(lavaGeo.attributes.position.array);
+    this.disposableGeometries.push(lavaGeo);
+
+    const lavaMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color(0x522118),
+      map: this.magmaColorMap,
+      emissiveMap: this.magmaEmissiveMap,
+      emissive: new THREE.Color(0xff520a),
+      emissiveIntensity: 1.95,
+      roughness: 0.62,
+      metalness: 0.14
+    });
+    this.disposableMaterials.push(lavaMat);
+
+    this.lavaPlane = new THREE.Mesh(lavaGeo, lavaMat);
     this.lavaPlane.position.y = this.lavaHeight;
+    this.lavaPlane.receiveShadow = true;
     this.scene.add(this.lavaPlane);
 
-    // 10. Stylized Volcanic Arena & Fluffy Sky Rings
-    this.buildCartoonArena();
+    // 10. Jagged Volcanic Caldera Cliffs, 100m Summit Beacon & Atmospheric Ash
+    this.buildVolcanicArena(maxAniso);
+    this.buildSummitBeacon();
 
-    // 11. Rising Fire & Ember Particles
+    // 11. Rising Incandescent Ember Sparks
     this.emberParticles = this.createEmberParticles();
     this.scene.add(this.emberParticles);
 
@@ -210,116 +303,213 @@ export class TowerScene {
     this.tick();
   }
 
-  private createLavaPlane(): THREE.Mesh {
-    const geo = new THREE.PlaneGeometry(160, 160, 28, 28);
-    geo.rotateX(-Math.PI / 2);
-
-    const canvas = document.createElement('canvas');
-    canvas.width = 512;
-    canvas.height = 512;
-    const ctx = canvas.getContext('2d')!;
-
-    const grad = ctx.createLinearGradient(0, 0, 512, 512);
-    grad.addColorStop(0, '#ff4500');
-    grad.addColorStop(0.35, '#ff8800');
-    grad.addColorStop(0.7, '#d92600');
-    grad.addColorStop(1, '#ffbb00');
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, 512, 512);
-
-    // Stylized bubble rings in magma
-    for (let i = 0; i < 36; i++) {
-      const x = Math.random() * 512;
-      const y = Math.random() * 512;
-      const r = 12 + Math.random() * 28;
-      ctx.fillStyle = i % 2 === 0 ? 'rgba(255, 220, 80, 0.35)' : '#5c0e00';
-      ctx.beginPath();
-      ctx.arc(x, y, r, 0, Math.PI * 2);
-      ctx.fill();
-    }
-
-    const tex = new THREE.CanvasTexture(canvas);
-    tex.colorSpace = THREE.SRGBColorSpace;
-    tex.wrapS = THREE.RepeatWrapping;
-    tex.wrapT = THREE.RepeatWrapping;
-    tex.repeat.set(6, 6);
-
-    const mat = new THREE.MeshStandardMaterial({
-      map: tex,
-      emissive: new THREE.Color(0xff4400),
-      emissiveIntensity: 0.85,
-      roughness: 0.7,
-      metalness: 0.15
+  private createVolcanicSkyDome(): THREE.Mesh {
+    const geo = new THREE.SphereGeometry(280, 24, 16);
+    const mat = new THREE.ShaderMaterial({
+      side: THREE.BackSide,
+      depthWrite: false,
+      uniforms: {
+        uZenith: { value: new THREE.Color(0x0d1528) },
+        uMid: { value: new THREE.Color(0x281b28) },
+        uHorizon: { value: new THREE.Color(0x7c2a12) }
+      },
+      vertexShader: `
+        varying vec3 vWorldPos;
+        void main() {
+          vec4 worldPos = modelMatrix * vec4(position, 1.0);
+          vWorldPos = worldPos.xyz;
+          gl_Position = projectionMatrix * viewMatrix * worldPos;
+        }
+      `,
+      fragmentShader: `
+        uniform vec3 uZenith;
+        uniform vec3 uMid;
+        uniform vec3 uHorizon;
+        varying vec3 vWorldPos;
+        void main() {
+          float h = clamp(normalize(vWorldPos).y, -0.25, 1.0);
+          vec3 col = mix(uHorizon, uMid, smoothstep(-0.1, 0.24, h));
+          col = mix(col, uZenith, smoothstep(0.20, 0.85, h));
+          gl_FragColor = vec4(col, 1.0);
+        }
+      `
     });
-
-    const mesh = new THREE.Mesh(geo, mat);
-    mesh.receiveShadow = true;
-    return mesh;
+    this.disposableGeometries.push(geo);
+    this.disposableMaterials.push(mat);
+    return new THREE.Mesh(geo, mat);
   }
 
-  private buildCartoonArena() {
+  private buildVolcanicArena(maxAniso: number) {
     const arenaGroup = new THREE.Group();
 
-    const pillarMat = new THREE.MeshStandardMaterial({
-      color: 0x2c2246,
-      roughness: 0.85,
-      metalness: 0.05
+    const cliffTex = createVolcanicCliffTextures(maxAniso);
+    this.disposableTextures.push(cliffTex.map, cliffTex.bumpMap);
+
+    const cliffMat = new THREE.MeshStandardMaterial({
+      map: cliffTex.map,
+      bumpMap: cliffTex.bumpMap,
+      bumpScale: 0.22,
+      roughness: 0.92,
+      metalness: 0.04
     });
 
-    for (let i = 0; i < 14; i++) {
-      const angle = (i / 14) * Math.PI * 2;
-      const radius = 28 + (i % 3) * 4;
-      const height = 42 + (i % 4) * 9;
-      const pillarGeo = new THREE.CylinderGeometry(2.4, 3.8, height, 8);
-      const pillar = new THREE.Mesh(pillarGeo, pillarMat);
-      pillar.position.set(
+    const farRidgeMat = new THREE.MeshStandardMaterial({
+      color: 0x1a151d,
+      roughness: 0.95,
+      metalness: 0.02
+    });
+    this.disposableMaterials.push(cliffMat, farRidgeMat);
+
+    // Helper to create faceted geological cliff formations by displacing vertices deterministically
+    const createCliffGeometry = (topR: number, botR: number, h: number, seed: number) => {
+      const geo = new THREE.CylinderGeometry(topR, botR, h, 10, 7);
+      const pos = geo.attributes.position;
+      for (let i = 0; i < pos.count; i++) {
+        const vx = pos.getX(i);
+        const vy = pos.getY(i);
+        const vz = pos.getZ(i);
+        const radial = Math.hypot(vx, vz);
+        if (radial > 0.1) {
+          const n =
+            Math.sin(vx * 0.36 + seed) * Math.cos(vy * 0.16 + seed * 1.7) * 0.30 +
+            Math.sin(vz * 0.50 - seed * 0.9) * 0.18;
+          const scale = 1 + n;
+          pos.setX(i, vx * scale);
+          pos.setZ(i, vz * scale);
+        }
+      }
+      geo.computeVertexNormals();
+      this.disposableGeometries.push(geo);
+      return geo;
+    };
+
+    // Inner Caldera Basalt Crags (20 wide, staggered rock spires framing the canyon)
+    for (let i = 0; i < 20; i++) {
+      const angle = (i / 20) * Math.PI * 2 + (i % 2) * 0.08;
+      const radius = 34 + (i % 3) * 4.5;
+      const height = 28 + (i % 5) * 11;
+      const cragGeo = createCliffGeometry(
+        3.2 + (i % 2) * 1.6,
+        9.2 + (i % 3) * 2.4,
+        height,
+        i * 3.17
+      );
+      const crag = new THREE.Mesh(cragGeo, cliffMat);
+      crag.position.set(
         Math.cos(angle) * radius,
-        height / 2 - 12,
+        height / 2 - 14,
         Math.sin(angle) * radius
       );
-      pillar.castShadow = !this.isSoftwareGl;
-      pillar.receiveShadow = !this.isSoftwareGl;
-      arenaGroup.add(pillar);
+      crag.rotation.y = angle + i * 0.7;
+      crag.rotation.z = ((i % 3) - 1) * 0.04;
+      crag.castShadow = !this.isSoftwareGl;
+      crag.receiveShadow = !this.isSoftwareGl;
+      arenaGroup.add(crag);
     }
 
-    const cloudMat = new THREE.MeshStandardMaterial({
-      color: 0xc4b5fd,
+    // Outer Caldera Mountain Peaks (dramatic silhouettes framing the twilight sky)
+    for (let j = 0; j < 18; j++) {
+      const angle = (j / 18) * Math.PI * 2 + 0.16;
+      const radius = 64 + (j % 3) * 9;
+      const height = 82 + (j % 4) * 20;
+      const peakGeo = createCliffGeometry(2.2, 17 + (j % 3) * 3.5, height, j * 5.4);
+      const peak = new THREE.Mesh(peakGeo, farRidgeMat);
+      peak.position.set(
+        Math.cos(angle) * radius,
+        height / 2 - 16,
+        Math.sin(angle) * radius
+      );
+      peak.rotation.y = j * 1.1;
+      arenaGroup.add(peak);
+    }
+
+    // Translucent volcanic ash & mist layers at high altitude
+    const ashCanvas = document.createElement('canvas');
+    ashCanvas.width = 256;
+    ashCanvas.height = 256;
+    const actx = ashCanvas.getContext('2d')!;
+    const grad = actx.createRadialGradient(128, 128, 12, 128, 128, 128);
+    grad.addColorStop(0, 'rgba(215, 195, 185, 0.24)');
+    grad.addColorStop(0.55, 'rgba(130, 115, 120, 0.10)');
+    grad.addColorStop(1, 'rgba(40, 35, 45, 0)');
+    actx.fillStyle = grad;
+    actx.fillRect(0, 0, 256, 256);
+
+    const ashTex = new THREE.CanvasTexture(ashCanvas);
+    ashTex.colorSpace = THREE.SRGBColorSpace;
+    this.disposableTextures.push(ashTex);
+
+    const mistGeo = new THREE.PlaneGeometry(34, 16);
+    const mistMat = new THREE.MeshBasicMaterial({
+      map: ashTex,
       transparent: true,
-      opacity: 0.25,
-      roughness: 0.9
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      opacity: 0.42
     });
-    for (let c = 0; c < 8; c++) {
-      const ringGeo = new THREE.TorusGeometry(35 + c * 3, 2.8, 8, 24);
-      ringGeo.rotateX(Math.PI / 2);
-      const cloud = new THREE.Mesh(ringGeo, cloudMat);
-      cloud.position.y = 40 + c * 15;
-      arenaGroup.add(cloud);
+    this.disposableGeometries.push(mistGeo);
+    this.disposableMaterials.push(mistMat);
+
+    for (let m = 0; m < 16; m++) {
+      const a = (m / 16) * Math.PI * 2;
+      const r = 42 + (m % 2) * 8;
+      const mist = new THREE.Mesh(mistGeo, mistMat);
+      mist.position.set(Math.cos(a) * r, 36 + (m % 4) * 14, Math.sin(a) * r);
+      mist.lookAt(0, mist.position.y, 0);
+      arenaGroup.add(mist);
     }
 
     this.scene.add(arenaGroup);
   }
 
+  /**
+   * 100m Summit Steel Beacon Ring suspended at world Y = 90 (50 tiers = 100m).
+   */
+  private buildSummitBeacon() {
+    const summitGroup = new THREE.Group();
+    summitGroup.position.set(0, 90.2, 0);
+
+    const ringGeo = new THREE.TorusGeometry(3.4, 0.14, 10, 32);
+    ringGeo.rotateX(Math.PI / 2);
+    const spireGeo = new THREE.ConeGeometry(0.22, 1.4, 8);
+    this.disposableGeometries.push(ringGeo, spireGeo);
+
+    const ring = new THREE.Mesh(ringGeo, this.milestoneBrassMat);
+    summitGroup.add(ring);
+
+    for (let i = 0; i < 4; i++) {
+      const angle = (i / 4) * Math.PI * 2 + Math.PI / 4;
+      const post = new THREE.Mesh(spireGeo, this.milestoneBeaconMat);
+      post.position.set(Math.cos(angle) * 3.4, 0.75, Math.sin(angle) * 3.4);
+      summitGroup.add(post);
+    }
+
+    this.scene.add(summitGroup);
+  }
+
   private createEmberParticles(): THREE.InstancedMesh {
-    const geo = new THREE.DodecahedronGeometry(0.18);
-    const mat = new THREE.MeshBasicMaterial({ color: 0xffb703 });
+    const geo = new THREE.OctahedronGeometry(0.14, 0);
+    const mat = new THREE.MeshBasicMaterial({ color: 0xff9f2e });
+    this.disposableGeometries.push(geo);
+    this.disposableMaterials.push(mat);
 
     const mesh = new THREE.InstancedMesh(geo, mat, this.emberCount);
     mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
 
-    const dummy = new THREE.Object3D();
     for (let i = 0; i < this.emberCount; i++) {
-      const x = (Math.random() - 0.5) * 35;
-      const y = Math.random() * 40;
-      const z = (Math.random() - 0.5) * 35;
-      dummy.position.set(x, y, z);
-      dummy.scale.setScalar(0.6 + Math.random() * 0.8);
-      dummy.updateMatrix();
-      mesh.setMatrixAt(i, dummy.matrix);
+      const x = (Math.random() - 0.5) * 38;
+      const y = Math.random() * 42;
+      const z = (Math.random() - 0.5) * 38;
+      this.emberDummy.position.set(x, y, z);
+      this.emberDummy.scale.setScalar(0.5 + Math.random() * 0.85);
+      this.emberDummy.updateMatrix();
+      mesh.setMatrixAt(i, this.emberDummy.matrix);
 
       this.emberData.push({
         pos: new THREE.Vector3(x, y, z),
-        speed: 1.5 + Math.random() * 2.5,
-        rotSpeed: 1 + Math.random() * 3
+        speed: 1.6 + Math.random() * 2.6,
+        rotSpeed: 1.2 + Math.random() * 3.2,
+        swayPhase: Math.random() * Math.PI * 2
       });
     }
     mesh.instanceMatrix.needsUpdate = true;
@@ -327,9 +517,9 @@ export class TowerScene {
   }
 
   /**
-   * Builds a stylized cartoon tower tier (colorful body + rounded corner columns + trim lip)
+   * Builds a high-detail architectural Stone & Steel Expedition Tower Tier.
    */
-  private createCartoonBlockGroup(heightIndex: number, isPlayer: boolean): THREE.Group {
+  private createArchitecturalBlockGroup(heightIndex: number, isPlayer: boolean): THREE.Group {
     const tier = new THREE.Group();
     const yPos = heightIndex * 1.8;
     tier.position.set(0, yPos, 0);
@@ -339,21 +529,34 @@ export class TowerScene {
       : this.botBlockMat;
 
     const body = new THREE.Mesh(this.blockBodyGeo, bodyMat);
-    body.position.y = 0.77;
+    body.position.y = 0.76;
     body.castShadow = !this.isSoftwareGl;
     body.receiveShadow = !this.isSoftwareGl;
     tier.add(body);
 
     const isMilestone = heightIndex > 0 && heightIndex % 5 === 0;
-    const rim = new THREE.Mesh(this.blockRimGeo, isMilestone ? this.goldRimMat : this.rimMat);
-    rim.position.y = 1.66;
-    rim.castShadow = !this.isSoftwareGl;
-    rim.receiveShadow = !this.isSoftwareGl;
-    tier.add(rim);
 
-    // Stylized rounded corner posts on player blocks for cartoon silhouette
+    // Cantilevered upper stone/steel deck slab
+    const deck = new THREE.Mesh(
+      this.blockDeckGeo,
+      isMilestone ? this.milestoneBrassMat : this.deckSlabMat
+    );
+    deck.position.y = 1.66;
+    deck.castShadow = !this.isSoftwareGl;
+    deck.receiveShadow = !this.isSoftwareGl;
+    tier.add(deck);
+
+    // Metallic bevel trim lip around the deck
+    const edgeTrim = new THREE.Mesh(
+      this.blockEdgeTrimGeo,
+      isMilestone ? this.milestoneBeaconMat : this.structuralSteelMat
+    );
+    edgeTrim.position.y = 1.74;
+    tier.add(edgeTrim);
+
+    // Structural steel corner girders & bolted corner brackets on player tiers
     if (isPlayer) {
-      const cornerMat = isMilestone ? this.goldRimMat : this.rimMat;
+      const girderMat = isMilestone ? this.milestoneBrassMat : this.structuralSteelMat;
       const offsets = [
         [-2.02, -2.02],
         [2.02, -2.02],
@@ -361,9 +564,16 @@ export class TowerScene {
         [2.02, 2.02]
       ];
       offsets.forEach(([cx, cz]) => {
-        const post = new THREE.Mesh(this.cornerPillarGeo, cornerMat);
-        post.position.set(cx, 0.77, cz);
-        tier.add(post);
+        const girder = new THREE.Mesh(this.cornerGirderGeo, girderMat);
+        girder.position.set(cx, 0.76, cz);
+        tier.add(girder);
+
+        const bracket = new THREE.Mesh(
+          this.bracketGeo,
+          isMilestone ? this.milestoneBeaconMat : this.structuralSteelMat
+        );
+        bracket.position.set(cx, 1.46, cz);
+        tier.add(bracket);
       });
     }
 
@@ -371,7 +581,7 @@ export class TowerScene {
   }
 
   /**
-   * Spawns competitor AI cartoon climber bots
+   * Spawns competitor AI expedition climber bots
    */
   public initCompetitors(bots: CompetitorBot[]) {
     this.competitorAvatars.forEach((avatar) => {
@@ -426,7 +636,7 @@ export class TowerScene {
   }
 
   public addPlayerBlock(heightIndex: number) {
-    const blockGroup = this.createCartoonBlockGroup(heightIndex, true);
+    const blockGroup = this.createArchitecturalBlockGroup(heightIndex, true);
     this.playerTowerGroup.add(blockGroup);
     this.playerBlocks.push(blockGroup);
     this.playerHeightMeters = (heightIndex + 1) * 2;
@@ -438,7 +648,7 @@ export class TowerScene {
       }
     }
 
-    this.trauma = Math.min(this.trauma + 0.3, 1.0);
+    this.trauma = Math.min(this.trauma + 0.28, 1.0);
   }
 
   public syncBotHeight(botId: string, targetHeightMeters: number) {
@@ -453,7 +663,7 @@ export class TowerScene {
     const tower = this.competitorTowers.get(botId);
     if (!tower) return;
 
-    const blockGroup = this.createCartoonBlockGroup(heightIndex, false);
+    const blockGroup = this.createArchitecturalBlockGroup(heightIndex, false);
     tower.add(blockGroup);
     this.competitorBlockCounts.set(botId, heightIndex + 1);
 
@@ -469,7 +679,7 @@ export class TowerScene {
   public setLavaHeight(height: number) {
     this.lavaHeight = height;
     this.lavaPlane.position.y = this.lavaHeight;
-    this.lavaGlowLight.position.y = this.lavaHeight + 2;
+    this.lavaGlowLight.position.y = this.lavaHeight + 2.4;
 
     const distanceToFeet = this.playerHeightMeters - this.lavaHeight;
     const proximity = Math.max(0, Math.min(1 - distanceToFeet / 12, 1));
@@ -486,6 +696,7 @@ export class TowerScene {
     this.playerHeightMeters = 2;
     this.lavaHeight = -4;
     this.lavaPlane.position.y = -4;
+    this.lavaGlowLight.position.y = -1.6;
     this.playerAvatar.isFalling = false;
     this.playerAvatar.isCheering = false;
     this.playerAvatar.group.rotation.set(0, 0, 0);
@@ -558,38 +769,60 @@ export class TowerScene {
   }
 
   private updateSimulation(dt: number) {
+    this.elapsedTime += dt;
     this.playerAvatar.update(dt);
     this.competitorAvatars.forEach((avatar) => avatar.update(dt));
 
-    const dummy = new THREE.Object3D();
+    // Slow magma flow & subtle flicker
+    this.magmaColorMap.offset.x = (this.elapsedTime * 0.014) % 1;
+    this.magmaColorMap.offset.y = (this.elapsedTime * 0.009) % 1;
+    this.magmaEmissiveMap.offset.copy(this.magmaColorMap.offset);
+    this.lavaGlowLight.intensity = 3.4 + Math.sin(this.elapsedTime * 4.5) * 0.35;
+
+    if (!this.isSoftwareGl) {
+      const posAttr = this.lavaPlane.geometry.attributes.position as THREE.BufferAttribute;
+      const arr = posAttr.array as Float32Array;
+      for (let i = 0; i < arr.length; i += 3) {
+        const bx = this.lavaBasePositions[i];
+        const bz = this.lavaBasePositions[i + 2];
+        arr[i + 1] =
+          this.lavaBasePositions[i + 1] +
+          Math.sin(bx * 0.14 + this.elapsedTime * 1.4) * 0.24 +
+          Math.cos(bz * 0.16 + this.elapsedTime * 1.1) * 0.20;
+      }
+      posAttr.needsUpdate = true;
+    }
+
+    // Rising ember sparks (zero GC via pre-allocated emberDummy)
     for (let i = 0; i < this.emberCount; i++) {
       const e = this.emberData[i];
       e.pos.y += e.speed * dt;
-      if (e.pos.y > this.lavaHeight + 35) {
+      e.pos.x += Math.sin(this.elapsedTime * 1.6 + e.swayPhase) * 0.4 * dt;
+      if (e.pos.y > this.lavaHeight + 38) {
         e.pos.y = this.lavaHeight + 0.5;
-        e.pos.x = (Math.random() - 0.5) * 35;
-        e.pos.z = (Math.random() - 0.5) * 35;
+        e.pos.x = (Math.random() - 0.5) * 38;
+        e.pos.z = (Math.random() - 0.5) * 38;
       }
-      dummy.position.copy(e.pos);
-      dummy.rotation.x += e.rotSpeed * dt;
-      dummy.rotation.y += e.rotSpeed * dt * 0.7;
-      dummy.scale.setScalar(0.7);
-      dummy.updateMatrix();
-      this.emberParticles.setMatrixAt(i, dummy.matrix);
+      this.emberDummy.position.copy(e.pos);
+      this.emberDummy.rotation.x += e.rotSpeed * dt;
+      this.emberDummy.rotation.y += e.rotSpeed * dt * 0.7;
+      this.emberDummy.scale.setScalar(0.75);
+      this.emberDummy.updateMatrix();
+      this.emberParticles.setMatrixAt(i, this.emberDummy.matrix);
     }
     this.emberParticles.instanceMatrix.needsUpdate = true;
 
     if (this.isTitleScreen) {
-      this.titleOrbitAngle += dt * 0.6;
-      const sway = Math.sin(this.titleOrbitAngle) * 0.42;
+      this.titleOrbitAngle += dt * 0.55;
+      const sway = Math.sin(this.titleOrbitAngle) * 0.45;
       const isDesktop = (this.container?.clientWidth || window.innerWidth) >= 768;
-      const radius = isDesktop ? 11.5 : 13.5;
-      const targetX = isDesktop ? 2.5 : 0;
-      const targetY = isDesktop ? 2.6 : 1.8;
+      const radius = isDesktop ? 10.8 : 13.4;
+      const targetX = isDesktop ? 2.3 : 0;
+      const targetY = isDesktop ? 2.8 : 2.3;
 
       this.camera.position.x = targetX + Math.sin(sway) * radius;
       this.camera.position.z = Math.cos(sway) * radius;
-      this.camera.position.y = 4.6 + Math.sin(this.titleOrbitAngle * 0.7) * 0.45;
+      this.camera.position.y = 4.9 + Math.sin(this.titleOrbitAngle * 0.7) * 0.4;
       this.camera.lookAt(targetX, targetY, 0);
     } else {
       const targetY = this.playerAvatar.group.position.y + 2.5;
@@ -597,7 +830,7 @@ export class TowerScene {
       this.cameraTarget.x = THREE.MathUtils.damp(this.cameraTarget.x, 0, 4, dt);
       this.cameraTarget.z = THREE.MathUtils.damp(this.cameraTarget.z, 0, 4, dt);
 
-      const desiredPos = new THREE.Vector3(
+      this.desiredCamPos.set(
         this.cameraTarget.x + this.cameraOffset.x,
         this.cameraTarget.y + this.cameraOffset.y,
         this.cameraTarget.z + this.cameraOffset.z
@@ -606,13 +839,13 @@ export class TowerScene {
       if (this.trauma > 0) {
         this.trauma = Math.max(0, this.trauma - dt * 1.5);
         const shake = this.trauma * this.trauma;
-        desiredPos.x += (Math.random() - 0.5) * shake * 0.8;
-        desiredPos.y += (Math.random() - 0.5) * shake * 0.8;
+        this.desiredCamPos.x += (Math.random() - 0.5) * shake * 0.75;
+        this.desiredCamPos.y += (Math.random() - 0.5) * shake * 0.75;
       }
 
-      this.camera.position.x = THREE.MathUtils.damp(this.camera.position.x, desiredPos.x, 5, dt);
-      this.camera.position.y = THREE.MathUtils.damp(this.camera.position.y, desiredPos.y, 5, dt);
-      this.camera.position.z = THREE.MathUtils.damp(this.camera.position.z, desiredPos.z, 5, dt);
+      this.camera.position.x = THREE.MathUtils.damp(this.camera.position.x, this.desiredCamPos.x, 5, dt);
+      this.camera.position.y = THREE.MathUtils.damp(this.camera.position.y, this.desiredCamPos.y, 5, dt);
+      this.camera.position.z = THREE.MathUtils.damp(this.camera.position.z, this.desiredCamPos.z, 5, dt);
 
       this.camera.lookAt(this.cameraTarget.x, this.cameraTarget.y, this.cameraTarget.z);
 
@@ -633,13 +866,14 @@ export class TowerScene {
     this.competitorAvatars.forEach((avatar) => avatar.dispose());
     this.competitorAvatars.clear();
 
-    this.blockBodyGeo.dispose();
-    this.blockRimGeo.dispose();
-    this.cornerPillarGeo.dispose();
-    this.playerBlockMats.forEach((m) => m.dispose());
-    this.rimMat.dispose();
-    this.goldRimMat.dispose();
-    this.botBlockMat.dispose();
+    this.disposableTextures.forEach((t) => t.dispose());
+    this.disposableTextures = [];
+
+    this.disposableGeometries.forEach((g) => g.dispose());
+    this.disposableGeometries = [];
+
+    this.disposableMaterials.forEach((m) => m.dispose());
+    this.disposableMaterials = [];
 
     this.pmrem.dispose();
     this.renderer.dispose();

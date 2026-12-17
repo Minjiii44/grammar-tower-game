@@ -205,50 +205,48 @@ const GRAMMAR_TOPICS: GrammarTopic[] = [
 export const StudyHubModal: React.FC<StudyHubModalProps> = ({ onClose }) => {
   const [selectedTopicId, setSelectedTopicId] = useState<GrammarCategory>('subject-verb');
   const activeTopic = GRAMMAR_TOPICS.find((t) => t.id === selectedTopicId) || GRAMMAR_TOPICS[0];
-
-  // Questions for this topic from question bank
   const relatedQuestions = GRAMMAR_QUESTIONS.filter((q) => q.category === activeTopic.id);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85">
-      <div className="w-full max-w-4xl h-[88vh] bg-stone-900 border-2 border-indigo-500/70 rounded-3xl flex flex-col shadow-[0_20px_60px_rgba(79,70,229,0.4)] text-white overflow-hidden">
+      <div className="w-full max-w-4xl h-[88vh] bg-stone-950 border border-stone-700/85 rounded-2xl flex flex-col shadow-[0_24px_64px_rgba(0,0,0,0.85)] text-white overflow-hidden">
         {/* Header */}
-        <div className="p-4 md:p-6 bg-gradient-to-r from-indigo-950 via-stone-900 to-indigo-950 border-b border-indigo-500/30 flex items-center justify-between shrink-0">
+        <div className="p-4 md:p-6 bg-stone-900/95 border-b border-stone-800 flex items-center justify-between shrink-0">
           <div className="flex items-center gap-3">
-            <div className="p-2.5 bg-indigo-600 rounded-xl shadow-md">
-              <BookOpen className="w-6 h-6 text-white" />
+            <div className="p-2.5 bg-amber-500/15 border border-amber-500/35 rounded-xl">
+              <BookOpen className="w-6 h-6 text-amber-400" />
             </div>
             <div>
-              <h2 className="text-xl md:text-2xl font-black uppercase tracking-wider text-indigo-300">
+              <h2 className="font-display text-xl md:text-2xl font-bold uppercase tracking-wide text-amber-300">
                 Grammar Study Hub
               </h2>
               <p className="text-xs text-stone-400">
-                Rules, Examples & Practice Topics
+                Rules, Examples &amp; Practice Topics
               </p>
             </div>
           </div>
 
           <button
             onClick={onClose}
-            className="p-2 bg-stone-800 hover:bg-stone-700 text-stone-300 rounded-xl border border-white/10 transition cursor-pointer"
+            className="p-2 bg-stone-900 hover:bg-stone-800 text-stone-300 rounded-xl border border-stone-700 transition cursor-pointer"
             aria-label="Close Study Hub"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        {/* Content Body: Sidebar + Main Topic Details */}
+        {/* Content Body */}
         <div className="flex-1 flex flex-col md:flex-row overflow-hidden">
-          {/* Topic Navigation Sidebar */}
-          <div className="w-full md:w-64 bg-black/40 border-r border-white/10 p-3 overflow-y-auto shrink-0 flex md:flex-col gap-1.5">
+          {/* Sidebar */}
+          <div className="w-full md:w-64 bg-stone-900/60 border-b md:border-b-0 md:border-r border-stone-800 p-3 overflow-y-auto shrink-0 flex md:flex-col gap-1.5">
             {GRAMMAR_TOPICS.map((topic) => (
               <button
                 key={topic.id}
                 onClick={() => setSelectedTopicId(topic.id)}
-                className={`w-full text-left px-3 py-2.5 rounded-xl text-xs font-bold transition flex items-center justify-between cursor-pointer ${
+                className={`w-full text-left px-3 py-2.5 rounded-xl text-xs font-semibold transition flex items-center justify-between cursor-pointer ${
                   selectedTopicId === topic.id
-                    ? 'bg-indigo-600 text-white shadow-lg'
-                    : 'text-stone-300 hover:bg-white/5'
+                    ? 'bg-amber-500 text-stone-950 font-bold shadow'
+                    : 'text-stone-300 hover:bg-stone-800/80'
                 }`}
               >
                 <span className="truncate">{topic.title}</span>
@@ -257,21 +255,20 @@ export const StudyHubModal: React.FC<StudyHubModalProps> = ({ onClose }) => {
             ))}
           </div>
 
-          {/* Topic Detail View */}
+          {/* Main Topic Detail */}
           <div className="flex-1 p-5 md:p-7 overflow-y-auto space-y-6">
             <div>
-              <span className="text-xs font-black uppercase text-indigo-400 tracking-wider">
+              <span className="text-[11px] font-bold uppercase text-amber-400 tracking-[0.14em]">
                 Grammar Module
               </span>
-              <h3 className="text-2xl font-black text-white mt-0.5">{activeTopic.title}</h3>
-              <p className="text-sm text-stone-300 mt-2 leading-relaxed bg-black/40 p-3.5 rounded-xl border border-white/10">
+              <h3 className="font-display text-2xl font-bold text-white mt-0.5">{activeTopic.title}</h3>
+              <p className="text-sm text-stone-300 mt-2 leading-relaxed bg-stone-900/80 p-3.5 rounded-xl border border-stone-800">
                 {activeTopic.ruleSummary}
               </p>
             </div>
 
-            {/* Key Grammar Rules */}
             <div>
-              <h4 className="text-xs font-black uppercase text-amber-300 tracking-wider mb-2.5 flex items-center gap-1.5">
+              <h4 className="text-xs font-bold uppercase text-amber-300 tracking-wider mb-2.5 flex items-center gap-1.5">
                 <HelpCircle className="w-4 h-4 text-amber-400" /> Essential Rules to Remember
               </h4>
               <ul className="space-y-2">
@@ -284,14 +281,16 @@ export const StudyHubModal: React.FC<StudyHubModalProps> = ({ onClose }) => {
               </ul>
             </div>
 
-            {/* Correct vs Incorrect Examples */}
             <div>
-              <h4 className="text-xs font-black uppercase text-emerald-400 tracking-wider mb-2.5 flex items-center gap-1.5">
+              <h4 className="text-xs font-bold uppercase text-emerald-400 tracking-wider mb-2.5 flex items-center gap-1.5">
                 <Check className="w-4 h-4 text-emerald-400" /> Practical Contrast Examples
               </h4>
               <div className="grid grid-cols-1 gap-3">
                 {activeTopic.examples.map((ex, idx) => (
-                  <div key={idx} className="bg-black/50 border border-white/10 rounded-xl p-3.5 text-xs space-y-1.5">
+                  <div
+                    key={idx}
+                    className="bg-stone-900/80 border border-stone-800 rounded-xl p-3.5 text-xs space-y-1.5"
+                  >
                     <div className="flex items-start gap-2 text-emerald-300">
                       <span className="font-bold shrink-0">✓ CORRECT:</span>
                       <span className="font-mono">{ex.correct}</span>
@@ -300,27 +299,31 @@ export const StudyHubModal: React.FC<StudyHubModalProps> = ({ onClose }) => {
                       <span className="font-bold shrink-0">✗ INCORRECT:</span>
                       <span className="font-mono line-through">{ex.incorrect}</span>
                     </div>
-                    <div className="text-stone-400 text-[11px] italic pt-1 border-t border-white/5">
-                      Grammar Note: {ex.note}
+                    <div className="text-stone-400 text-[11px] pt-1 border-t border-stone-800">
+                      Note: {ex.note}
                     </div>
                   </div>
                 ))}
               </div>
             </div>
 
-            {/* Sample In-Game Tower Questions */}
             <div>
-              <h4 className="text-xs font-black uppercase text-purple-300 tracking-wider mb-2.5">
+              <h4 className="text-xs font-bold uppercase text-stone-300 tracking-wider mb-2.5">
                 Sample Tower Questions
               </h4>
               <div className="space-y-2">
                 {relatedQuestions.slice(0, 3).map((q) => (
-                  <div key={q.id} className="bg-black/30 border border-white/5 rounded-xl p-3 text-xs flex justify-between items-center">
+                  <div
+                    key={q.id}
+                    className="bg-stone-900/60 border border-stone-800 rounded-xl p-3 text-xs flex justify-between items-center gap-2"
+                  >
                     <div>
                       <div className="font-medium text-white">{q.prompt}</div>
-                      <div className="text-[10px] text-amber-400 mt-0.5">Answer: {q.answer}</div>
+                      <div className="text-[11px] font-mono text-amber-400 mt-0.5">
+                        Answer: {q.answer}
+                      </div>
                     </div>
-                    <span className="px-2 py-0.5 bg-white/10 rounded text-[10px] uppercase font-bold text-stone-300">
+                    <span className="px-2 py-0.5 bg-stone-800 rounded text-[10px] uppercase font-bold text-stone-300 shrink-0">
                       {q.difficulty}
                     </span>
                   </div>
@@ -331,12 +334,12 @@ export const StudyHubModal: React.FC<StudyHubModalProps> = ({ onClose }) => {
         </div>
 
         {/* Footer */}
-        <div className="p-4 bg-stone-950 border-t border-white/10 flex justify-end shrink-0">
+        <div className="p-4 bg-stone-900/95 border-t border-stone-800 flex justify-end shrink-0">
           <button
             onClick={onClose}
-            className="px-6 py-2.5 bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs uppercase tracking-wider rounded-xl transition cursor-pointer"
+            className="px-6 py-2.5 bg-amber-500 hover:bg-amber-400 text-stone-950 font-bold text-xs uppercase tracking-wider rounded-xl transition cursor-pointer"
           >
-            Ready to Climb!
+            Ready to Climb
           </button>
         </div>
       </div>
